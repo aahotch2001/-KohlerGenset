@@ -11,8 +11,8 @@ Preferences prefs;
 // 1. ELEGOO ESP-32 STANDALONE ONBOARD MQTT BROKER & CAT6 CONFIG
 // =================================================================
 // Wi-Fi Credentials (Automatic backup if Ethernet cable is unplugged)
-const char* WIFI_SSID     = "Hotchkin";
-const char* WIFI_PASSWORD = "aaronjulie";
+const char* WIFI_SSID     = "YOUR_WIFI_NAME";
+const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
 const float TANK_CAPACITY_GALLONS = 500.0; // 500-Gallon Tank Capacity
 
