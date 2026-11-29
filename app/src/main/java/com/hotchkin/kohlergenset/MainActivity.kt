@@ -246,34 +246,27 @@ fun GeneratorAppScreen() {
                 var connectedClient: MqttClient? = null
 
                 for (targetHost in hostsToTry) {
-                    val optionsList = mutableListOf<MqttConnectOptions>()
-                    if (mqttUsername.isNotEmpty()) {
-                        optionsList.add(MqttConnectOptions().apply {
-                            userName = mqttUsername
-                            password = mqttPassword.toCharArray()
+                    try {
+                        val serverUri = "tcp://$targetHost:1883"
+                        val clientId = "Genset_UI_" + java.util.UUID.randomUUID().toString().take(8)
+                        val client = MqttClient(serverUri, clientId, MemoryPersistence())
+
+                        val opts = MqttConnectOptions().apply {
+                            if (mqttUsername.isNotEmpty()) {
+                                userName = mqttUsername
+                                password = mqttPassword.toCharArray()
+                            }
                             isCleanSession = true
-                            connectionTimeout = 1 // Ultra-fast 1-second timeout per attempt
+                            connectionTimeout = 3
                             keepAliveInterval = 30
-                        })
-                    }
-                    optionsList.add(MqttConnectOptions().apply {
-                        isCleanSession = true
-                        connectionTimeout = 2 // Fast 2-second timeout per attempt
-                        keepAliveInterval = 30
-                    })
+                        }
 
-                    for (opts in optionsList) {
-                        try {
-                            val serverUri = "tcp://$targetHost:1883"
-                            val clientId = "Android_App_" + System.currentTimeMillis()
-                            val client = MqttClient(serverUri, clientId, MemoryPersistence())
-
-                            client.setCallback(object : MqttCallback {
-                                override fun connectionLost(cause: Throwable?) {
-                                    coroutineScope.launch(Dispatchers.Main) {
-                                        generatorStatus = "DISCONNECTED"
-                                    }
+                        client.setCallback(object : MqttCallback {
+                            override fun connectionLost(cause: Throwable?) {
+                                coroutineScope.launch(Dispatchers.Main) {
+                                    generatorStatus = "DISCONNECTED"
                                 }
+                            }
 
                                 override fun messageArrived(topic: String?, message: MqttMessage?) {
                                     val payload = message?.toString() ?: return
@@ -361,10 +354,6 @@ fun GeneratorAppScreen() {
                             lastException = e
                         }
                     }
-                    if (connectedClient != null && connectedClient.isConnected) {
-                        break
-                    }
-                }
 
                 if (connectedClient != null && connectedClient.isConnected) {
                     mqttClient = connectedClient
