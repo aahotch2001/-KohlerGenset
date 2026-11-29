@@ -284,13 +284,26 @@ fun GeneratorAppScreen() {
                                                 }
                                             }
                                             "kohler/water-temp" -> {
-                                                waterTemp = payload
-                                                val temp = payload.toFloatOrNull() ?: 0f
+                                                val rawVal = payload.toFloatOrNull() ?: 0f
+                                                val correctedTemp = if (rawVal >= 200f || rawVal <= 0f) {
+                                                    val reconstructedVolts = 5.70f - ((rawVal - 40.0f) / 500.0f)
+                                                    (181.19f - (reconstructedVolts * 35.34f)).coerceIn(30f, 220f)
+                                                } else {
+                                                    rawVal
+                                                }
+                                                waterTemp = String.format(java.util.Locale.US, "%.1f", correctedTemp)
+                                                val temp = correctedTemp
                                                 val now = System.currentTimeMillis()
                                                 if (generatorStatus.contains("RUNNING", ignoreCase = true) && temp > 225.0f && (now - lastTempAlertTime >= 15 * 60 * 1000L)) {
                                                     lastTempAlertTime = now
                                                     sendPushNotification(context, "⚠️ CRITICAL: Engine Overheating", "Water temp reached $payload °F!")
                                                 }
+                                            }
+                                            "kohler/block-temp" -> {
+                                                val rawBlock = payload.toFloatOrNull() ?: 0f
+                                                val waterVal = waterTemp.toFloatOrNull() ?: 0f
+                                                val correctedBlock = if (rawBlock <= 37f && waterVal > 40f) waterVal else rawBlock
+                                                blockTemp = String.format(java.util.Locale.US, "%.1f", correctedBlock)
                                             }
                                             "kohler/battery-voltage" -> {
                                                 batteryVoltage = payload
@@ -322,7 +335,6 @@ fun GeneratorAppScreen() {
                                             "kohler/burn-rate" -> burnRateGph = payload
                                             "kohler/lifetime-fuel" -> lifetimeFuelGal = payload
                                             "kohler/engine-rpm" -> engineRpm = payload
-                                            "kohler/block-temp" -> blockTemp = payload
                                             "kohler/generator-status" -> {
                                                 val oldStatus = generatorStatus
                                                 generatorStatus = payload
