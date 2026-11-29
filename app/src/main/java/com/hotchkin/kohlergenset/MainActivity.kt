@@ -142,6 +142,7 @@ fun GeneratorAppScreen() {
     var showSettingsDialog by remember { mutableStateOf(false) }
 
     // Auto-migrate legacy settings stored on physical phone
+    /*
     LaunchedEffect(Unit) {
         val editor = prefs.edit()
         var updated = false
@@ -162,6 +163,7 @@ fun GeneratorAppScreen() {
         }
         if (updated) editor.apply()
     }
+    */
 
     // Thermostat & Heater Custom Settings State
     var autoHeaterEnabled by remember { mutableStateOf(prefs.getBoolean("auto_heater_enable", true)) }
@@ -238,9 +240,9 @@ fun GeneratorAppScreen() {
                     .substringBefore(":")
                 
                 val hostsToTry = mutableListOf<String>()
-                if ("192.168.68.91" !in hostsToTry) hostsToTry.add("192.168.68.91")
-                if ("100.108.173.127" !in hostsToTry) hostsToTry.add("100.108.173.127")
-                if (cleanHost.isNotEmpty() && cleanHost !in hostsToTry) hostsToTry.add(cleanHost)
+                if (cleanHost.isNotEmpty()) {
+                    hostsToTry.add(cleanHost)
+                }
 
                 var lastException: Exception? = null
                 var connectedClient: MqttClient? = null
@@ -1359,9 +1361,9 @@ class GensetMqttService : Service() {
 
         val cleanHost = host.trim().removePrefix("tcp://").removePrefix("http://").substringBefore(":")
         val hostsToTry = mutableListOf<String>()
-        if ("192.168.68.91" !in hostsToTry) hostsToTry.add("192.168.68.91")
-        if ("100.108.173.127" !in hostsToTry) hostsToTry.add("100.108.173.127")
-        if (cleanHost.isNotEmpty() && cleanHost !in hostsToTry) hostsToTry.add(cleanHost)
+        if (cleanHost.isNotEmpty()) {
+            hostsToTry.add(cleanHost)
+        }
 
         Thread {
             for (targetHost in hostsToTry) {
