@@ -380,22 +380,7 @@ fun GeneratorAppScreen() {
 
                 if (connectedClient != null && connectedClient.isConnected) {
                     mqttClient = connectedClient
-                    val topics = arrayOf(
-                        "kohler/oil-pressure",
-                        "kohler/water-temp",
-                        "kohler/block-temp",
-                        "kohler/battery-voltage",
-                        "kohler/battery-health",
-                        "kohler/solar-battery-48v",
-                        "kohler/fuel-level",
-                        "kohler/burn-rate",
-                        "kohler/lifetime-fuel",
-                        "kohler/engine-rpm",
-                        "kohler/generator-status",
-                        "kohler/coolant-heater",
-                        "kohler/victron-charger"
-                    )
-                    connectedClient.subscribe(topics)
+                    connectedClient.subscribe("kohler/#")
 
                     coroutineScope.launch(Dispatchers.Main) {
                         generatorStatus = "CONNECTED"
@@ -1445,10 +1430,7 @@ class GensetMqttService : Service() {
                         mqttClient = client
                         isConnected = true
 
-                        val topics = arrayOf(
-                            "kohler/generator-status"
-                        )
-                        client.subscribe(topics)
+                        client.subscribe("kohler/#")
                         break
                     }
                 } catch (e: Exception) {
