@@ -336,7 +336,7 @@ fun GeneratorAppScreen() {
                                                 fuelLevelPct = payload
                                                 val pct = payload.toFloatOrNull() ?: 0f
                                                 val now = System.currentTimeMillis()
-                                                if (pct < 15.0f && pct > 0f && (now - lastFuelAlertTime >= 15 * 60 * 1000L)) {
+                                                if (pct < 2.0f && pct > 0f && (now - lastFuelAlertTime >= 15 * 60 * 1000L)) {
                                                     lastFuelAlertTime = now
                                                     sendPushNotification(context, "⛽ FUEL WARNING", "Fuel Tank low ($payload %)!")
                                                 }
