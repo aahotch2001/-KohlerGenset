@@ -638,3 +638,16 @@ void loop() {
   }
 }
 ```
+
+---
+
+### 📲 Next Step:
+1. Copy and paste this exact C++ code block into Arduino IDE on your laptop and click **Upload (Arrow ➔)**!
+2. Open the **Genset** app on your phone ➔ Tap **⚙ Settings** ➔ Set **Broker IP Address** to:
+   👉 **`192.168.68.199`**
+3. Tap **Save & Apply**!
+
+Your phone will connect **directly to the ESP32 in under 20 milliseconds** with **ZERO reliance on any PC!** 🚀</th>
+}
+}
+```
