@@ -238,9 +238,9 @@ fun GeneratorAppScreen() {
                     .substringBefore(":")
                 
                 val hostsToTry = mutableListOf<String>()
-                if (cleanHost.isNotEmpty()) hostsToTry.add(cleanHost)
                 if ("192.168.68.91" !in hostsToTry) hostsToTry.add("192.168.68.91")
                 if ("100.108.173.127" !in hostsToTry) hostsToTry.add("100.108.173.127")
+                if (cleanHost.isNotEmpty() && cleanHost !in hostsToTry) hostsToTry.add(cleanHost)
 
                 var lastException: Exception? = null
                 var connectedClient: MqttClient? = null
@@ -1374,9 +1374,9 @@ class GensetMqttService : Service() {
 
         val cleanHost = host.trim().removePrefix("tcp://").removePrefix("http://").substringBefore(":")
         val hostsToTry = mutableListOf<String>()
-        if (cleanHost.isNotEmpty()) hostsToTry.add(cleanHost)
         if ("192.168.68.91" !in hostsToTry) hostsToTry.add("192.168.68.91")
         if ("100.108.173.127" !in hostsToTry) hostsToTry.add("100.108.173.127")
+        if (cleanHost.isNotEmpty() && cleanHost !in hostsToTry) hostsToTry.add(cleanHost)
 
         Thread {
             for (targetHost in hostsToTry) {
