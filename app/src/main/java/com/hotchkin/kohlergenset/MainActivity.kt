@@ -135,8 +135,8 @@ fun GeneratorAppScreen() {
     val coroutineScope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("kohler_settings", Context.MODE_PRIVATE) }
 
-    // Mosquitto Broker Settings State (Local Network Broker: 192.168.68.91 | Tailscale: 100.108.173.127)
-    var mqttHost by remember { mutableStateOf(prefs.getString("mqtt_host", "192.168.68.91") ?: "192.168.68.91") }
+    // Onboard ESP32 Broker Settings State (ESP32 IP: 192.168.68.199 | Tailscale 5G: 100.108.173.127)
+    var mqttHost by remember { mutableStateOf(prefs.getString("mqtt_host", "192.168.68.199") ?: "192.168.68.199") }
     var mqttUsername by remember { mutableStateOf(prefs.getString("mqtt_user", "aahotch2001") ?: "aahotch2001") }
     var mqttPassword by remember { mutableStateOf(prefs.getString("mqtt_pass", "aaronjulie") ?: "aaronjulie") }
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -174,7 +174,6 @@ fun GeneratorAppScreen() {
     // Victron Smart Charger Custom Settings State
     var autoChargerEnabled by remember { mutableStateOf(prefs.getBoolean("auto_charger_enable", true)) }
     var chargerOnVolts by remember { mutableStateOf(prefs.getString("charger_on_volts", "12.2") ?: "12.2") }
-    var chargerOffVolts by remember { mutableStateOf(prefs.getString("charger_off_volts", "13.8") ?: "13.8") }
     var chargerMaxMins by remember { mutableStateOf(prefs.getString("charger_max_mins", "120") ?: "120") }
 
     // Notifications Master Switch & Full Logs Modal State
@@ -442,7 +441,6 @@ fun GeneratorAppScreen() {
                 try {
                     client.publish("kohler/charger-auto-enable", MqttMessage((if (autoChargerEnabled) "ON" else "OFF").toByteArray()))
                     client.publish("kohler/charger-set-on-volts", MqttMessage(chargerOnVolts.toByteArray()))
-                    client.publish("kohler/charger-set-off-volts", MqttMessage(chargerOffVolts.toByteArray()))
                     client.publish("kohler/charger-set-max-mins", MqttMessage(chargerMaxMins.toByteArray()))
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -931,7 +929,7 @@ fun GeneratorAppScreen() {
                     ) {
                         Column {
                             Text("Auto Smart 12V Charging", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text("Auto < ${chargerOnVolts}V ➔ ${chargerOffVolts}V (Max ${chargerMaxMins}m)", color = Color.LightGray, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+                            Text("Auto < ${chargerOnVolts}V (Runs for ${chargerMaxMins}m)", color = Color.LightGray, fontSize = MaterialTheme.typography.bodySmall.fontSize)
                         }
                         Switch(
                             checked = autoChargerEnabled,
@@ -1039,19 +1037,13 @@ fun GeneratorAppScreen() {
                         OutlinedTextField(
                             value = chargerOnVolts,
                             onValueChange = { chargerOnVolts = it },
-                            label = { Text("Low Volts Turn-ON (V)") },
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = chargerOffVolts,
-                            onValueChange = { chargerOffVolts = it },
-                            label = { Text("High Volts Turn-OFF (V)") },
+                            label = { Text("Low Volts Trigger Turn-ON (V)") },
                             singleLine = true
                         )
                         OutlinedTextField(
                             value = chargerMaxMins,
                             onValueChange = { chargerMaxMins = it },
-                            label = { Text("Max Charge Time (Minutes)") },
+                            label = { Text("Set Charge Duration (Minutes)") },
                             singleLine = true
                         )
 
@@ -1128,7 +1120,6 @@ fun GeneratorAppScreen() {
                             .putString("heater_off_temp", heaterOffTemp.trim())
                             .putString("heater_max_mins", heaterMaxMins.trim())
                             .putString("charger_on_volts", chargerOnVolts.trim())
-                            .putString("charger_off_volts", chargerOffVolts.trim())
                             .putString("charger_max_mins", chargerMaxMins.trim())
                             .putBoolean("auto_charger_enable", autoChargerEnabled)
                             .putBoolean("notifications_enabled", notificationsEnabled)
