@@ -1,146 +1,64 @@
 #include <SPI.h>
 #include <Ethernet.h>
 #include <WiFi.h>
+#include <PubSubClient.h>
 #include <Wire.h>
 #include <Adafruit_ADS1X15.h>
 #include <Preferences.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 
 Preferences prefs;
 
 // =================================================================
-// 1. ELEGOO ESP-32 STANDALONE ONBOARD MQTT BROKER & CAT6 CONFIG
+// 1. NETWORK CONFIGURATION (MOSQUITTO ON SOLAR ROOM PC)
 // =================================================================
-// Wi-Fi Credentials (Automatic backup if Ethernet cable is unplugged)
-const char* WIFI_SSID     = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
+const char* WIFI_SSID     = "Hotchkin";
+const char* WIFI_PASSWORD = "aaronjulie";
 
-const float TANK_CAPACITY_GALLONS = 500.0; // 500-Gallon Tank Capacity
+const char* MQTT_SERVER   = "192.168.68.91"; // Solar Room PC
+const int   MQTT_PORT     = 1883;
+const char* MQTT_USER     = ""; // Blank for Anonymous Mosquitto connection
+const char* MQTT_PASS     = "";
 
-// Relay Trigger Logic (Active-LOW Relay Module: LOW ground turns Relay ON, HIGH turns Relay OFF)
+const float TANK_CAPACITY_GALLONS = 500.0;
+
 #define RELAY_ON  LOW
 #define RELAY_OFF HIGH
-
-// PRODUCTION MODE: EG4 18kPV Inverter Passive Auto-Start Sense ENABLED!
 #define ENABLE_EG4_INVERTER_AUTOSTART true
 
 // =================================================================
-// 2. ELEGOO ESP-32 HARDWARE PIN DEFINITIONS (USER BREAKOUT BOARD)
+// 2. HARDWARE PIN DEFINITIONS
 // =================================================================
-#define SDA_PIN 21 // Native Hardware I2C SDA -> ADS1115 SDA (Pin D21)
-#define SCL_PIN 22 // Native Hardware I2C SCL -> ADS1115 SCL (Pin D22)
+#define SDA_PIN 21
+#define SCL_PIN 22
+#define RELAY_START_PIN     26
+#define RELAY_HEATER_PIN    27
+#define VICTRON_CHARGER_PIN 13
+#define DS18B20_TEMP_PIN    25
+#define OPT_RPM_SENSE_PIN   18
+#define OPT_18KPV_PIN       19
+#define W5500_SCLK_PIN 14
+#define W5500_MISO_PIN 12
+#define W5500_MOSI_PIN 23
+#define W5500_CS_PIN   5
+#define W5500_RST_PIN  4
 
-#define RELAY_START_PIN     26 // GPIO 26 -> Songle Relay IN1 (Kohler Terminals 3 & 4 - Pin D26)
-#define RELAY_HEATER_PIN    27 // GPIO 27 -> Songle Relay IN2 (120V Coolant Heater - Pin D27)
-#define VICTRON_CHARGER_PIN 13 // GPIO 13 -> Direct 3.3V Signal to Victron Remote Pin 'H' (Pin D13)
-#define DS18B20_TEMP_PIN    25 // GPIO 25 -> DS18B20 3-Wire Digital Temp Sensor (Pin D25)
-
-#define OPT_RPM_SENSE_PIN   18 // GPIO 18 -> PC817 Ch1 Output (Alternator Terminal W RPM - Pin D18)
-#define OPT_18KPV_PIN       19 // GPIO 19 -> PC817 Ch2 Output (EG4 Inverter Auto-Start Sense - Pin D19)
-
-// W5500 SPI Ethernet Module Pins:
-#define W5500_SCLK_PIN 14 // Pin D14 (GPIO 14 - SPI Clock)
-#define W5500_MISO_PIN 12 // Pin D12 (GPIO 12 - SPI MISO)
-#define W5500_MOSI_PIN 23 // Pin D23 (GPIO 23 - SPI MOSI)
-#define W5500_CS_PIN   5  // Pin D5  (GPIO 5  - SPI SCS/CS)
-#define W5500_RST_PIN  4  // Pin D4  (GPIO 4  - W5500 Hardware Reset Pin)
-
-// =================================================================
-// 3. HARDWARE INTERRUPT PULSE COUNTER & DS18B20 SENSOR READ
-// =================================================================
 volatile unsigned long rpmPulseCount = 0;
+void IRAM_ATTR rpmPulseISR() { rpmPulseCount++; }
 
-void IRAM_ATTR rpmPulseISR() {
-  rpmPulseCount++;
-}
-
-// Simple Built-In 1-Wire Bit-Bang Temperature Reader for DS18B20 (Zero External Libraries Needed!)
-float readDS18B20TempF() {
-  uint8_t pin = DS18B20_TEMP_PIN;
-  pinMode(pin, OUTPUT);
-  digitalWrite(pin, LOW);
-  delayMicroseconds(500);
-  pinMode(pin, INPUT_PULLUP);
-  delayMicroseconds(70);
-  if (digitalRead(pin) == HIGH) return -999.0;
-  delayMicroseconds(430);
-
-  // Write 0xCC (Skip ROM) & 0x44 (Convert T)
-  uint8_t cmds[2] = {0xCC, 0x44};
-  for (int c = 0; c < 2; c++) {
-    uint8_t byteVal = cmds[c];
-    for (int b = 0; b < 8; b++) {
-      pinMode(pin, OUTPUT);
-      digitalWrite(pin, LOW);
-      if (byteVal & (1 << b)) {
-        delayMicroseconds(6);
-        pinMode(pin, INPUT_PULLUP);
-        delayMicroseconds(64);
-      } else {
-        delayMicroseconds(60);
-        pinMode(pin, INPUT_PULLUP);
-        delayMicroseconds(10);
-      }
-    }
-  }
-
-  delay(750); // 750ms 12-bit conversion delay
-
-  // Reset & Read Scratchpad (0xCC, 0xBE)
-  pinMode(pin, OUTPUT);
-  digitalWrite(pin, LOW);
-  delayMicroseconds(500);
-  pinMode(pin, INPUT_PULLUP);
-  delayMicroseconds(70);
-  if (digitalRead(pin) == HIGH) return -999.0;
-  delayMicroseconds(430);
-
-  uint8_t rcmds[2] = {0xCC, 0xBE};
-  for (int c = 0; c < 2; c++) {
-    uint8_t byteVal = rcmds[c];
-    for (int b = 0; b < 8; b++) {
-      pinMode(pin, OUTPUT);
-      digitalWrite(pin, LOW);
-      if (byteVal & (1 << b)) {
-        delayMicroseconds(6);
-        pinMode(pin, INPUT_PULLUP);
-        delayMicroseconds(64);
-      } else {
-        delayMicroseconds(60);
-        pinMode(pin, INPUT_PULLUP);
-        delayMicroseconds(10);
-      }
-    }
-  }
-
-  // Read 16-bit temperature
-  uint16_t tempRaw = 0;
-  for (int b = 0; b < 16; b++) {
-    pinMode(pin, OUTPUT);
-    digitalWrite(pin, LOW);
-    delayMicroseconds(3);
-    pinMode(pin, INPUT_PULLUP);
-    delayMicroseconds(10);
-    if (digitalRead(pin) == HIGH) {
-      tempRaw |= (1 << b);
-    }
-    delayMicroseconds(53);
-  }
-
-  float tempC = (int16_t)tempRaw * 0.0625;
-  if (tempC < -40.0 || tempC > 125.0) return -999.0;
-
-  float rawF = (tempC * 9.0 / 5.0) + 32.0;
-  return rawF;
-}
+OneWire oneWire(DS18B20_TEMP_PIN);
+DallasTemperature sensors(&oneWire);
 
 // =================================================================
-// 4. HARDWARE OBJECTS & LOCAL KOHLER MQTT TOPICS
+// 3. MQTT TOPICS
 // =================================================================
-EthernetServer ethServer(1883); // ESP32 Native Onboard Broker Socket Server
-EthernetClient activeClient;
+EthernetClient ethClient;
+WiFiClient wifiClient;
+PubSubClient client;
 
-Adafruit_ADS1115 ads1; // Address 0x48 (Engine Sensors & Voltages)
-Adafruit_ADS1115 ads2; // Address 0x49 (5 PSI Hydrostatic Fuel Transducer)
+Adafruit_ADS1115 ads1;
+Adafruit_ADS1115 ads2;
 
 const char* topicCommand     = "kohler/generator-command";
 const char* topicStatus      = "kohler/generator-status";
@@ -168,25 +86,34 @@ const char* topicChargerSetOnVolts = "kohler/charger-set-on-volts";
 const char* topicChargerSetOffVolts = "kohler/charger-set-off-volts";
 const char* topicChargerSetMaxMins = "kohler/charger-set-max-mins";
 
+// =================================================================
+// 4. SYSTEM STATE VARIABLES
+// =================================================================
 bool isGeneratorRunning = false;
 bool manualStopRequested = false;
+bool overcrankFault = false;
+
 bool manualHeaterOn = false;
 bool autoHeaterOn = false;
 bool autoHeaterEnabled = true;
+bool heaterLockout = false;
 
 bool manualChargerOn = false;
 bool autoChargerOn = false;
 bool autoChargerEnabled = true;
+bool chargerLockout = false;
 
 float heaterOnTemp = 38.0;
 float heaterOffTemp = 50.0;
 unsigned long heaterMaxRunMinutes = 120;
 unsigned long autoHeaterStartTimeMs = 0;
+unsigned long manualHeaterStartTimeMs = 0;
 
 float chargerOnVolts = 12.2;
 float chargerOffVolts = 13.8;
 unsigned long chargerMaxRunMinutes = 120;
 unsigned long autoChargerStartTimeMs = 0;
+unsigned long manualChargerStartTimeMs = 0;
 
 float minCrankVolts = 15.0;
 String battHealthStr = "HEALTHY";
@@ -197,10 +124,8 @@ bool w5500Present = false;
 String runSource = "Stopped";
 unsigned long lastSensorReadTime = 0;
 unsigned long crankStartTimeMs = 0;
-const unsigned long MAX_CRANK_TIME_MS = 15000; // 15-second over-crank safety limit
+const unsigned long MAX_CRANK_TIME_MS = 15000;
 
-float startRunFuelPct = 100.0;
-unsigned long runStartTimeMs = 0;
 float currentBurnRateGph = 0.0;
 float sessionGallonsBurned = 0.0;
 float lifetimeGallonsBurned = 0.0;
@@ -208,108 +133,63 @@ int currentRpm = 0;
 float currentWaterTemp = 30.0;
 float currentBlockTemp = 30.0;
 
-// Hydrostatic Real-Time Transducer Burn Rate Memory
 float prevFuelGallons = -1.0;
 unsigned long prevFuelTimeMs = 0;
 
 // =================================================================
-// 5. NATIVE ESP32 ONBOARD MQTT SERVER SOCKET ENGINE
+// 5. MQTT CALLBACK
 // =================================================================
-void handleIncomingCommand(String topic, String message) {
-  Serial.print("ESP32 Native Broker Command Received [");
-  Serial.print(topic);
-  Serial.print("]: ");
-  Serial.println(message);
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String message;
+  for (unsigned int i = 0; i < length; i++) message += (char)payload[i];
+  message.trim();
+  String t = String(topic);
 
-  if (topic == topicCommand) {
+  if (t == topicCommand) {
     if (message == "START") {
+      overcrankFault = false; // Clear fault on new start
       manualStopRequested = false;
-      digitalWrite(RELAY_START_PIN, RELAY_ON); // Engage Start Relay
+      digitalWrite(RELAY_START_PIN, RELAY_ON);
       crankStartTimeMs = millis();
       runSource = "App Remote Manual";
-      Serial.println("COMMAND: Engine START Requested -> Relay ENGAGED (CRANKING)");
     } else if (message == "STOP") {
+      overcrankFault = false; // Clear fault on stop
       manualStopRequested = true;
-      digitalWrite(RELAY_START_PIN, RELAY_OFF); // Disengage Start Relay IMMEDIATELY
+      digitalWrite(RELAY_START_PIN, RELAY_OFF);
       runSource = "Stopped";
       isGeneratorRunning = false;
-      Serial.println("COMMAND: Engine STOP Requested -> Relay DISENGAGED (COOLDOWN)");
     }
-  } else if (topic == topicHeaterCmd) {
+  } else if (t == topicHeaterCmd) {
     manualHeaterOn = (message == "ON");
-  } else if (topic == topicChargerCmd) {
+    if (manualHeaterOn) manualHeaterStartTimeMs = millis();
+  } else if (t == topicChargerCmd) {
     manualChargerOn = (message == "ON");
-  } else if (topic == topicAutoEnable) {
+    if (manualChargerOn) manualChargerStartTimeMs = millis();
+  } else if (t == topicAutoEnable) {
     autoHeaterEnabled = (message == "ON");
     prefs.putBool("autoEnable", autoHeaterEnabled);
-  } else if (topic == topicSetOnTemp) {
+  } else if (t == topicSetOnTemp) {
     heaterOnTemp = message.toFloat();
     prefs.putFloat("onTemp", heaterOnTemp);
-  } else if (topic == topicSetOffTemp) {
+  } else if (t == topicSetOffTemp) {
     heaterOffTemp = message.toFloat();
     prefs.putFloat("offTemp", heaterOffTemp);
-  } else if (topic == topicSetMaxMins) {
+  } else if (t == topicSetMaxMins) {
     heaterMaxRunMinutes = message.toInt();
     prefs.putULong("maxMins", heaterMaxRunMinutes);
-  } else if (topic == topicChargerAutoEnable) {
+  } else if (t == topicChargerAutoEnable) {
     autoChargerEnabled = (message == "ON");
     prefs.putBool("autoChgEna", autoChargerEnabled);
-  } else if (topic == topicChargerSetOnVolts) {
+  } else if (t == topicChargerSetOnVolts) {
     chargerOnVolts = message.toFloat();
     prefs.putFloat("chgOnV", chargerOnVolts);
-  } else if (topic == topicChargerSetOffVolts) {
+  } else if (t == topicChargerSetOffVolts) {
     chargerOffVolts = message.toFloat();
     prefs.putFloat("chgOffV", chargerOffVolts);
-  } else if (topic == topicChargerSetMaxMins) {
+  } else if (t == topicChargerSetMaxMins) {
     chargerMaxRunMinutes = message.toInt();
     prefs.putULong("chgMaxM", chargerMaxRunMinutes);
   }
-}
-
-void processIncomingMqttSocket(EthernetClient& c) {
-  uint8_t buf[256];
-  int len = c.read(buf, sizeof(buf));
-  if (len <= 0) return;
-
-  uint8_t msgType = buf[0] >> 4;
-  if (msgType == 1) { // CONNECT Packet
-    uint8_t connack[] = {0x20, 0x02, 0x00, 0x00}; // Connection Accepted
-    c.write(connack, 4);
-    Serial.println("Onboard Broker: Phone Connected!");
-  } else if (msgType == 3) { // PUBLISH Packet
-    int topicLen = (buf[2] << 8) | buf[3];
-    String topicStr = "";
-    for (int i = 0; i < topicLen && (4 + i) < len; i++) topicStr += (char)buf[4 + i];
-    int payloadOffset = 4 + topicLen;
-    int payloadLen = len - payloadOffset;
-    String payloadStr = "";
-    for (int i = 0; i < payloadLen && (payloadOffset + i) < len; i++) payloadStr += (char)buf[payloadOffset + i];
-    payloadStr.trim();
-    handleIncomingCommand(topicStr, payloadStr);
-  } else if (msgType == 8) { // SUBSCRIBE Packet
-    uint8_t suback[] = {0x90, 0x03, buf[2], buf[3], 0x00};
-    c.write(suback, 5);
-  } else if (msgType == 12) { // PINGREQ Packet
-    uint8_t pingresp[] = {0xD0, 0x00};
-    c.write(pingresp, 2);
-  }
-}
-
-void publishOnboardTelemetry(const char* topicStr, String payloadStr) {
-  if (!activeClient || !activeClient.connected()) return;
-  int topicLen = strlen(topicStr);
-  int payloadLen = payloadStr.length();
-  int remLen = 2 + topicLen + payloadLen;
-
-  uint8_t header[4];
-  header[0] = 0x30; // PUBLISH QoS 0
-  header[1] = (uint8_t)remLen;
-  header[2] = (uint8_t)((topicLen >> 8) & 0xFF);
-  header[3] = (uint8_t)(topicLen & 0xFF);
-
-  activeClient.write(header, 4);
-  activeClient.write((const uint8_t*)topicStr, topicLen);
-  activeClient.write((const uint8_t*)payloadStr.c_str(), payloadLen);
 }
 
 // =================================================================
@@ -318,11 +198,8 @@ void publishOnboardTelemetry(const char* topicStr, String payloadStr) {
 void setup() {
   Serial.begin(115200);
   delay(1000);
-  Serial.println("\n=======================================================");
-  Serial.println(" KOHLER 60kW GENSET - ELEGOO ESP32 MASTER CONTROLLER");
-  Serial.println("=======================================================");
+  Serial.println("\n=== KOHLER 60kW GENSET - MOSQUITTO CLIENT MODE ===");
 
-  // Load Saved Thermostat & Charger Parameters from NVS Flash
   prefs.begin("kohler_cfg", false);
   autoHeaterEnabled     = prefs.getBool("autoEnable", true);
   heaterOnTemp          = prefs.getFloat("onTemp", 38.0);
@@ -336,29 +213,30 @@ void setup() {
 
   lifetimeGallonsBurned = prefs.getFloat("lifetimeFuel", 0.0);
 
-  // Configure Relays & Victron Control Pins
   pinMode(RELAY_START_PIN, OUTPUT);
   pinMode(RELAY_HEATER_PIN, OUTPUT);
   pinMode(VICTRON_CHARGER_PIN, OUTPUT);
 
   digitalWrite(RELAY_START_PIN, RELAY_OFF);
   digitalWrite(RELAY_HEATER_PIN, RELAY_OFF);
-  digitalWrite(VICTRON_CHARGER_PIN, LOW); // Victron Charger OFF at boot (0mA standby)
+  digitalWrite(VICTRON_CHARGER_PIN, LOW);
 
-  // Configure Optocoupler & Digital Temp Sensor Pins
   pinMode(OPT_RPM_SENSE_PIN, INPUT_PULLUP);
   pinMode(OPT_18KPV_PIN, INPUT_PULLUP);
   pinMode(DS18B20_TEMP_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(OPT_RPM_SENSE_PIN), rpmPulseISR, FALLING);
 
-  // Hardware Reset Pulse for W5500 SPI Ethernet Module on D4 (GPIO 4)
+  // Initialize DS18B20 1-Wire Digital Temp Sensors (NON-BLOCKING MODE!)
+  sensors.begin();
+  sensors.setWaitForConversion(false);
+  sensors.requestTemperatures(); // Fire first async request
+
   pinMode(W5500_RST_PIN, OUTPUT);
-  digitalWrite(W5500_RST_PIN, LOW);  // Hold W5500 in hardware reset
+  digitalWrite(W5500_RST_PIN, LOW);
   delay(50);
-  digitalWrite(W5500_RST_PIN, HIGH); // Release W5500 from reset
+  digitalWrite(W5500_RST_PIN, HIGH);
   delay(50);
 
-  // Initialize W5500 SPI Ethernet Module on Pins D14 (SCLK), D23 (MOSI), D12 (MISO), D5 (CS)
   pinMode(W5500_CS_PIN, OUTPUT);
   SPI.begin(W5500_SCLK_PIN, W5500_MISO_PIN, W5500_MOSI_PIN, W5500_CS_PIN);
   Ethernet.init(W5500_CS_PIN);
@@ -369,94 +247,153 @@ void setup() {
   IPAddress subnet(255, 255, 255, 0);
   IPAddress dns(192, 168, 68, 1);
 
-  Serial.println("Initializing W5500 Hardwired Cat6 Ethernet (IP: 192.168.68.199)...");
   Ethernet.begin(mac, ip, dns, gateway, subnet);
 
   if (Ethernet.hardwareStatus() == EthernetNoHardware || Ethernet.localIP() == IPAddress(0, 0, 0, 0)) {
-    Serial.println("W5500 Ethernet SPI inactive or searching. Enabling Wi-Fi backup ('Hotchkin')...");
+    Serial.println("W5500 Ethernet SPI inactive. Enabling Wi-Fi backup...");
     w5500Present = false;
+    client.setClient(wifiClient);
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   } else {
     w5500Present = true;
-    Serial.print("W5500 Hardwired Ethernet ACTIVE! IP Address: ");
+    client.setClient(ethClient);
+    Serial.print("W5500 Hardwired Ethernet ACTIVE! IP: ");
     Serial.println(Ethernet.localIP());
   }
 
-  // START ESP32 NATIVE ONBOARD MQTT BROKER SERVER (PORT 1883)
-  ethServer.begin();
-  Serial.println("ESP32 Native Onboard MQTT Broker Server ACTIVE on Port 1883 (IP: 192.168.68.199)!");
-
-  // Initialize DUAL ADS1115 16-Bit I2C ADCs on GPIO 21 (SDA) and GPIO 22 (SCL)
   Wire.begin(SDA_PIN, SCL_PIN);
-  if (ads1.begin(0x48)) { // ADS1115 #1 (Engine Sensors & Voltages)
+  if (ads1.begin(0x48)) {
     ads1Present = true;
-    ads1.setGain(GAIN_ONE); // +/- 4.096V range
-    Serial.println("ADS1115 #1 (0x48 - Engine Sensors) Initialized");
+    ads1.setGain(GAIN_ONE);
+  }
+  if (ads2.begin(0x49)) {
+    ads2Present = true;
+    ads2.setGain(GAIN_ONE);
   }
 
-  if (ads2.begin(0x49)) { // ADS1115 #2 (5 PSI Hydrostatic Fuel Transducer)
-    ads2Present = true;
-    ads2.setGain(GAIN_ONE); // +/- 4.096V range
-    Serial.println("ADS1115 #2 (0x49 - 16-Bit Fuel Transducer) Initialized");
+  client.setServer(MQTT_SERVER, MQTT_PORT);
+  client.setCallback(mqttCallback);
+}
+
+// =================================================================
+// 7. MQTT RECONNECT LOGIC
+// =================================================================
+void reconnectMqtt() {
+  while (!client.connected()) {
+    if (!w5500Present && WiFi.status() != WL_CONNECTED) {
+      delay(2000);
+      continue;
+    }
+    String clientId = "KohlerESP32_" + String(random(0xffff), HEX);
+    if (client.connect(clientId.c_str(), MQTT_USER, MQTT_PASS)) {
+      client.subscribe(topicCommand);
+      client.subscribe(topicHeaterCmd);
+      client.subscribe(topicChargerCmd);
+      client.subscribe(topicAutoEnable);
+      client.subscribe(topicSetOnTemp);
+      client.subscribe(topicSetOffTemp);
+      client.subscribe(topicSetMaxMins);
+      client.subscribe(topicChargerAutoEnable);
+      client.subscribe(topicChargerSetOnVolts);
+      client.subscribe(topicChargerSetOffVolts);
+      client.subscribe(topicChargerSetMaxMins);
+    } else {
+      delay(3000);
+    }
   }
 }
 
 // =================================================================
-// 7. MAIN LOOP
+// 8. MAIN LOOP
 // =================================================================
 void loop() {
-  // Listen for incoming Phone App connections to ESP32 Onboard Broker
-  EthernetClient client = ethServer.available();
-  if (client) {
-    activeClient = client;
-    if (activeClient.available() > 0) {
-      processIncomingMqttSocket(activeClient);
-    }
+  if (!client.connected()) {
+    reconnectMqtt();
   }
+  client.loop();
 
   unsigned long now = millis();
-
-  // Smart Adaptive Telemetry Rate: 1s when running/cranking, 10s when stopped (99% packet/battery saver!)
   bool startRelayEngaged = (digitalRead(RELAY_START_PIN) == RELAY_ON);
   unsigned long telemetryInterval = (isGeneratorRunning || startRelayEngaged) ? 1000 : 10000;
 
   if (now - lastSensorReadTime >= telemetryInterval) {
     lastSensorReadTime = now;
 
-    // --- B. READ ADS1115 ADC #1 (0x48) ENGINE SENSORS & VOLTAGES FIRST ---
+    // --- A. READ 3-WIRE DS18B20 DIGITAL TEMP PROBE (Non-Blocking) ---
+    float ds18b20Read = sensors.getTempFByIndex(0);
+    sensors.requestTemperatures(); // Request next reading (non-blocking)
+
+    if (ds18b20Read > -40.0 && ds18b20Read < 250.0) {
+      currentBlockTemp = ds18b20Read; // Note: Calibration if needed can be done in app or here
+    } else {
+      currentBlockTemp = (currentWaterTemp > 20.0) ? (currentWaterTemp + 2.0) : 29.0;
+    }
+
+    // --- B. READ ENGINE RPM & INVERTER STATE ---
+    bool optInverterStart = (digitalRead(OPT_18KPV_PIN) == LOW);
+
+    noInterrupts();
+    unsigned long pulses = rpmPulseCount;
+    rpmPulseCount = 0;
+    interrupts();
+
+    // Elapsed time calculation for correct RPM if idle time was 10 seconds instead of 1
+    currentRpm = (pulses * 60000UL) / (31UL * telemetryInterval);
+
+    // OVER-CRANK FAULT LATCH
+    if (startRelayEngaged && (currentRpm <= 400) && (now - crankStartTimeMs >= MAX_CRANK_TIME_MS)) {
+      digitalWrite(RELAY_START_PIN, RELAY_OFF);
+      startRelayEngaged = false;
+      overcrankFault = true;
+    }
+
+    String currentStatusStr = "STOPPED";
+    if (overcrankFault) {
+      currentStatusStr = "OVERCRANK FAULT";
+    } else if (currentRpm > 400) {
+      isGeneratorRunning = true;
+      currentStatusStr = manualStopRequested ? "COOLDOWN" : "RUNNING";
+    } else if (startRelayEngaged) {
+      isGeneratorRunning = false;
+      currentStatusStr = "CRANKING";
+    } else {
+      isGeneratorRunning = false;
+      currentStatusStr = "STOPPED";
+    }
+
+    if (ENABLE_EG4_INVERTER_AUTOSTART && optInverterStart && !overcrankFault) {
+      runSource = "EG4 18kPV Auto-Start";
+      // Passive sense: The inverter closes Kohler Terminals 3 & 4 directly
+    }
+
+    // --- C. READ ADS1115 ADC #1 (0x48) ENGINE SENSORS ---
     float oilPressure = 0.0;
     float batteryVoltage = 0.0;
     float solar48v = 0.0;
 
     if (ads1Present) {
-      int16_t adc0 = ads1.readADC_SingleEnded(0); // A0: Oil Pressure
-      int16_t adc1 = ads1.readADC_SingleEnded(1); // A1: Water Temp
-      int16_t adc2 = ads1.readADC_SingleEnded(2); // A2: 12V Battery
-      int16_t adc3 = ads1.readADC_SingleEnded(3); // A3: 48V Solar Bank
+      int16_t adc0 = ads1.readADC_SingleEnded(0);
+      int16_t adc1 = ads1.readADC_SingleEnded(1);
+      int16_t adc2 = ads1.readADC_SingleEnded(2);
+      int16_t adc3 = ads1.readADC_SingleEnded(3);
 
       float volts0 = ads1.computeVolts(adc0);
       float volts1 = ads1.computeVolts(adc1);
       float volts2 = ads1.computeVolts(adc2);
       float volts3 = ads1.computeVolts(adc3);
 
-      // Calibrated for 45.0 PSI actual (from 48.0 PSI raw)
       oilPressure = (volts0 - 0.5) * 12.513;
       if (oilPressure < 0 || volts0 < 0.2) oilPressure = 0;
 
-      // Kohler NTC Temp Sender Two-Point Curve (30°F cold ➔ 160.0°F actual hot!)
       currentWaterTemp = 181.19 - (volts1 * 35.34);
       if (volts1 < 0.1 || currentWaterTemp < 0) currentWaterTemp = 0.0;
 
-      // Calibrated for 13.15V actual multimeter reading
       batteryVoltage = volts2 * 5.598;
-      if (volts2 < 0.3) batteryVoltage = 0.0; // Noise filter for unconnected bench pin
+      if (volts2 < 0.3) batteryVoltage = 0.0;
 
-      // Cranking Voltage Sag & Battery Health Tracking
       if (startRelayEngaged && batteryVoltage > 5.0) {
-        if (batteryVoltage < minCrankVolts) {
-          minCrankVolts = batteryVoltage;
-        }
+        if (batteryVoltage < minCrankVolts) minCrankVolts = batteryVoltage;
       }
       if (minCrankVolts >= 10.0 || batteryVoltage >= 12.5) {
         battHealthStr = "HEALTHY";
@@ -466,188 +403,132 @@ void loop() {
         battHealthStr = "WEAK";
       }
 
-      // Calibrated for 51.0V actual multimeter reading
       solar48v = volts3 * 18.663;
-      if (volts3 < 0.3) solar48v = 0.0; // Noise filter for unconnected bench pin
+      if (volts3 < 0.3) solar48v = 0.0;
     }
 
-    // --- A. READ OPTOCOUPLERS & DS18B20 DIGITAL TEMP SENSOR ---
-    bool optInverterStart = (digitalRead(OPT_18KPV_PIN) == LOW);
-    float ds18b20Read = readDS18B20TempF();
-    if (ds18b20Read > -50.0 && ds18b20Read != 0.0) {
-      currentBlockTemp = ds18b20Read; // Read 3-wire digital thermometer on GPIO 25
-    } else {
-      // Dynamic Direct Sync: Block Temp follows Water Temp directly!
-      currentBlockTemp = currentWaterTemp;
-    }
-
-    // Calculate RPM & Frequency from Hardware Interrupt
-    noInterrupts();
-    unsigned long pulses = rpmPulseCount;
-    rpmPulseCount = 0;
-    interrupts();
-
-    // Calibrated divisor = 31 for exact 1758 RPM / 58.6 Hz actual (from 3630 RPM / 121 Hz raw)
-    currentRpm = (pulses * 60) / 31;
-
-    // 15-SECOND OVER-CRANK SAFETY PROTECTION
-    if (startRelayEngaged && (currentRpm <= 400) && (now - crankStartTimeMs >= MAX_CRANK_TIME_MS)) {
-      digitalWrite(RELAY_START_PIN, RELAY_OFF); // Disengage start relay for starter protection!
-      startRelayEngaged = false;
-      publishOnboardTelemetry(topicStatus, "OVERCRANK FAULT");
-      Serial.println("SAFETY FAULT: Starter crank exceeded 15 seconds! Relay DISENGAGED.");
-    }
-
-    // Determine engine state from Alternator Terminal W RPM vs Start Relay / Inverter Start Sense
-    String currentStatusStr = "STOPPED";
-    if (currentRpm > 400) {
-      isGeneratorRunning = true;
-      if (manualStopRequested) {
-        currentStatusStr = "COOLDOWN";
-      } else {
-        currentStatusStr = "RUNNING"; // Displays RUNNING whenever RPM > 400!
-      }
-    } else if (startRelayEngaged) {
-      isGeneratorRunning = false;
-      currentStatusStr = "CRANKING";
-    } else {
-      isGeneratorRunning = false;
-      manualStopRequested = false;
-      currentStatusStr = "STOPPED";
-    }
-
-    // PASSIVE INVERTER AUTO-START SENSING (Inverter closes Kohler Terminals 3 & 4 directly!)
-    if (ENABLE_EG4_INVERTER_AUTOSTART && optInverterStart) {
-      runSource = "EG4 18kPV Auto-Start";
-    }
-
-    // --- C. READ ADS1115 ADC #2 (0x49) 16-BIT 5 PSI HYDROSTATIC FUEL TRANSDUCER & BURN RATE ---
+    // --- D. READ ADS1115 ADC #2 (0x49) FUEL TRANSDUCER ---
     float fuelLevelPct = 100.0;
     if (ads2Present) {
-      int16_t fuelAdc = ads2.readADC_SingleEnded(0); // 2nd ADS1115 Pin A0 (0.5V - 4.5V Direct Input!)
+      int16_t fuelAdc = ads2.readADC_SingleEnded(0);
       float fuelVolts = ads2.computeVolts(fuelAdc);
 
       if (fuelVolts >= 0.45) {
-        // Calibrated 500-Gallon Hydrostatic Scale (1.40V max span for 3-4ft tank depth)
         fuelLevelPct = ((fuelVolts - 0.5) / 1.40) * 100.0;
-        if (fuelLevelPct <= 1.5) fuelLevelPct = 0.0; // Empty tank threshold
+        if (fuelLevelPct <= 1.5) fuelLevelPct = 0.0;
         if (fuelLevelPct > 100.0) fuelLevelPct = 100.0;
       } else {
-        fuelLevelPct = 0.0; // Sensor disconnected / empty
+        fuelLevelPct = 0.0;
       }
     }
 
-    // REAL-TIME HYDROSTATIC TRANSDUCER BURN RATE (GPH) CALCULATION WITH EMA SLOSH FILTER
     float currentFuelGallons = (fuelLevelPct / 100.0) * TANK_CAPACITY_GALLONS;
     if (isGeneratorRunning) {
       if (prevFuelGallons < 0.0) {
         prevFuelGallons = currentFuelGallons;
         prevFuelTimeMs = now;
-        currentBurnRateGph = 2.4; // Initial John Deere 1800 RPM nominal rate
+        currentBurnRateGph = 2.4;
       } else {
         unsigned long elapsedMs = now - prevFuelTimeMs;
-        if (elapsedMs >= 60000) { // Measure rolling 1-minute transducer fuel consumption
+        if (elapsedMs >= 60000) {
           float gallonsBurned = prevFuelGallons - currentFuelGallons;
           float hoursElapsed = elapsedMs / 3600000.0;
           float rawGph = gallonsBurned / hoursElapsed;
 
           if (rawGph >= 0.0 && rawGph <= 6.0) {
-            // Smooth 80/20 EMA filter to eliminate liquid sloshing spikes!
             currentBurnRateGph = (currentBurnRateGph * 0.8) + (rawGph * 0.2);
             sessionGallonsBurned += gallonsBurned;
             lifetimeGallonsBurned += gallonsBurned;
             prefs.putFloat("lifetimeFuel", lifetimeGallonsBurned);
           } else {
-            // If fuel was extracted for tractors or added, fallback to John Deere nominal rate
             currentBurnRateGph = 2.4;
           }
-
           prevFuelGallons = currentFuelGallons;
           prevFuelTimeMs = now;
         }
       }
     } else {
-      currentBurnRateGph = 0.0; // 0.0 GPH when generator is stopped
+      currentBurnRateGph = 0.0;
       prevFuelGallons = -1.0;
     }
 
-    // --- D. COOLANT HEATER THERMOSTAT CONTROL (AUTOMATED FREEZE BLOCKER!) ---
+    // --- E. COOLANT HEATER THERMOSTAT CONTROL WITH LOCKOUT ---
     float activeThermostatTemp = (currentBlockTemp > 1.0) ? currentBlockTemp : currentWaterTemp;
+
+    // Check reset conditions for safety lockouts
+    if (activeThermostatTemp > heaterOnTemp) heaterLockout = false;
+
+    // Manual Timeout Safety (120 mins)
+    if (manualHeaterOn && (now - manualHeaterStartTimeMs >= (heaterMaxRunMinutes * 60000))) {
+      manualHeaterOn = false;
+    }
+
     if (autoHeaterEnabled && !isGeneratorRunning && ads1Present && activeThermostatTemp > 1.0) {
-      if (activeThermostatTemp <= heaterOnTemp) {
+      if (activeThermostatTemp <= heaterOnTemp && !heaterLockout) {
         if (!autoHeaterOn) {
           autoHeaterOn = true;
           autoHeaterStartTimeMs = now;
-          Serial.println("THERMOSTAT: Freeze protection activated! Heater & Pump turned ON.");
         }
       } else if (activeThermostatTemp >= heaterOffTemp) {
         autoHeaterOn = false;
-        Serial.println("THERMOSTAT: Target temperature reached! Heater & Pump turned OFF.");
+        heaterLockout = false;
       }
 
+      // Max run safety cutoff
       if (autoHeaterOn && (now - autoHeaterStartTimeMs >= (heaterMaxRunMinutes * 60000))) {
         autoHeaterOn = false;
-        Serial.println("THERMOSTAT: Max runtime safety limit reached! Heater turned OFF.");
+        heaterLockout = true; // Latch off until engine warms up naturally
       }
     } else {
       autoHeaterOn = false;
     }
 
-    // Drive Coolant Heater Relay Output (GPIO 27)
     bool finalHeaterState = manualHeaterOn || autoHeaterOn;
     digitalWrite(RELAY_HEATER_PIN, finalHeaterState ? RELAY_ON : RELAY_OFF);
 
-    // --- E. VICTRON 48V-TO-12V SMART CHARGER AUTOMATED CONTROL ---
+    // --- F. VICTRON SMART CHARGER WITH LOCKOUT ---
+    if (batteryVoltage > chargerOffVolts) chargerLockout = false;
+
+    if (manualChargerOn && (now - manualChargerStartTimeMs >= (chargerMaxRunMinutes * 60000))) {
+      manualChargerOn = false;
+    }
+
     if (autoChargerEnabled && ads1Present && batteryVoltage > 5.0) {
-      if (batteryVoltage <= chargerOnVolts) {
+      if (batteryVoltage <= chargerOnVolts && !chargerLockout) {
         if (!autoChargerOn) {
           autoChargerOn = true;
           autoChargerStartTimeMs = now;
         }
       } else if (batteryVoltage >= chargerOffVolts) {
         autoChargerOn = false;
+        chargerLockout = false;
       }
 
-      // Safety Max Charge Time Protection
       if (autoChargerOn && (now - autoChargerStartTimeMs >= (chargerMaxRunMinutes * 60000))) {
         autoChargerOn = false;
-        Serial.println("VICTRON CHARGER: Max charge time limit reached! Charger turned OFF.");
+        chargerLockout = true;
       }
     } else {
       autoChargerOn = false;
     }
 
-    // Drive Victron Remote Pin 'H' Output (GPIO 13)
     bool finalChargerState = manualChargerOn || autoChargerOn;
     digitalWrite(VICTRON_CHARGER_PIN, finalChargerState ? HIGH : LOW);
 
-    // --- F. PUBLISH TELEMETRY TO EMBEDDED ONBOARD MQTT BROKER ---
-    publishOnboardTelemetry(topicStatus, currentStatusStr);
-    publishOnboardTelemetry(topicOil, String(oilPressure, 1));
-    publishOnboardTelemetry(topicTemp, String(currentWaterTemp, 1));
-    publishOnboardTelemetry(topicBlockTemp, String(currentBlockTemp, 1));
-    publishOnboardTelemetry(topicBatt, String(batteryVoltage, 2));
-    publishOnboardTelemetry(topicBattHealth, battHealthStr);
-    publishOnboardTelemetry(topicSolar48v, String(solar48v, 1));
-    publishOnboardTelemetry(topicFuel, String(fuelLevelPct, 0));
-    publishOnboardTelemetry(topicBurnRate, String(currentBurnRateGph, 1));
-    publishOnboardTelemetry(topicLifetime, String(lifetimeGallonsBurned, 1));
-    publishOnboardTelemetry(topicRpm, String(currentRpm));
-    publishOnboardTelemetry(topicHeater, finalHeaterState ? "ON" : "OFF");
-    publishOnboardTelemetry(topicCharger, finalChargerState ? "ON" : "OFF");
+    // --- G. PUBLISH TELEMETRY ---
+    client.publish(topicStatus, currentStatusStr.c_str());
+    client.publish(topicOil, String(oilPressure, 1).c_str());
+    client.publish(topicTemp, String(currentWaterTemp, 1).c_str());
+    client.publish(topicBlockTemp, String(currentBlockTemp, 1).c_str());
+    client.publish(topicBatt, String(batteryVoltage, 2).c_str());
+    client.publish(topicBattHealth, battHealthStr.c_str());
+    client.publish(topicSolar48v, String(solar48v, 1).c_str());
+    client.publish(topicFuel, String(fuelLevelPct, 0).c_str());
+    client.publish(topicBurnRate, String(currentBurnRateGph, 1).c_str());
+    client.publish(topicLifetime, String(lifetimeGallonsBurned, 1).c_str());
+    client.publish(topicRpm, String(currentRpm).c_str());
+    client.publish(topicHeater, finalHeaterState ? "ON" : "OFF");
+    client.publish(topicCharger, finalChargerState ? "ON" : "OFF");
   }
-}
-```
-
----
-
-### 📲 Next Step:
-1. Copy and paste this exact C++ code block into Arduino IDE on your laptop and click **Upload (Arrow ➔)**!
-2. Open the **Genset** app on your phone ➔ Tap **⚙ Settings** ➔ Set **Broker IP Address** to:
-   👉 **`192.168.68.199`**
-3. Tap **Save & Apply**!
-
-Your phone will connect **directly to the ESP32 in under 20 milliseconds** with **ZERO reliance on any PC!** 🚀</th>
-}
 }
 ```
